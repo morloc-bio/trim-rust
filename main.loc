@@ -1,0 +1,26 @@
+--' Rust implementation of the trim module
+module trim-rust (*)
+
+import trim
+import bio-rust
+import parallel-rust
+
+record Rust => TrimOpts = "BioTrimOpts"
+record Rust => TrimStats = "BioTrimStats"
+record Rust => Trimmed = "BioTrimmed"
+record Rust => TrimmedReads = "BioTrimmedReads"
+record Rust => AdapterCounts = "BioAdapterCounts"
+
+source Rust from "trim.rs"
+  ( "biotrim_trim_pairs" as trimPairs
+  , "biotrim_trim_pair" as trimPair
+  , "biotrim_trim_stats" as trimStats
+  , "biotrim_merge_stats" as mergeTrimStats
+  , "biotrim_trim_galore_json" as trimGaloreJson
+  , "biotrim_trim_galore_json_single" as trimGaloreJsonSingle
+  , "biotrim_trim_reads" as trimReads
+  , "biotrim_adapter_counts_reads" as adapterCountsReads
+  , "biotrim_adapter_counts" as adapterCounts
+  , "biotrim_merge_adapter_counts" as mergeAdapterCounts
+  , "biotrim_with_detected_adapter" as withDetectedAdapter
+  )

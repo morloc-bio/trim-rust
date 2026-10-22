@@ -1,0 +1,5 @@
+--' The trim test suite against trim-rust
+module test-trim-rust (test)
+
+import trim.test (test)
+import trim-rust
