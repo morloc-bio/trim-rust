@@ -1,5 +1,6 @@
 --' The trim test suite against trim-rust
 module test-trim-rust (test)
 
-import trim.test (test)
-import trim-rust
+import bio/trim.test (test)
+import bio/trim-rust
+import bio/convert-rust

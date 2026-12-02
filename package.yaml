@@ -1,4 +1,5 @@
 name: trim-rust
+library: bio
 version: 0.1.0
 homepage: null
 synopsis: Adapter and quality trimming of read pairs

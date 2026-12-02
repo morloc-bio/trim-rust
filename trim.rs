@@ -2,7 +2,7 @@
 
 #[allow(non_snake_case)]
 #[derive(Clone, Debug)]
-pub struct BioTrimOpts {
+pub struct TrimOpts {
     pub adapter: String,
     pub adapter2: String,
     pub errorRate: f64,
@@ -13,7 +13,7 @@ pub struct BioTrimOpts {
 
 #[allow(non_snake_case)]
 #[derive(Clone, Debug, Default)]
-pub struct BioTrimStats {
+pub struct TrimStats {
     pub pairs: i64,
     pub kept: i64,
     pub basesIn: (i64, i64),
@@ -26,22 +26,22 @@ pub struct BioTrimStats {
 }
 
 #[derive(Clone, Debug)]
-pub struct BioTrimmedReads {
-    pub reads: Vec<BioFastqEntry>,
+pub struct TrimTrimmedReads {
+    pub reads: Vec<BioSeqRead>,
     pub index: Vec<u32>,
-    pub stats: BioTrimStats,
+    pub stats: TrimStats,
 }
 
 #[derive(Clone, Debug)]
-pub struct BioTrimmed {
-    pub pairs: Vec<(BioFastqEntry, BioFastqEntry)>,
+pub struct TrimTrimmed {
+    pub pairs: Vec<(BioSeqRead, BioSeqRead)>,
     pub index: Vec<u32>,
-    pub stats: BioTrimStats,
+    pub stats: TrimStats,
 }
 
 #[allow(non_snake_case)]
 #[derive(Clone, Debug, Default)]
-pub struct BioAdapterCounts {
+pub struct TrimAdapterCounts {
     pub illumina: i64,
     pub nextera: i64,
     pub smallRna: i64,
@@ -51,7 +51,7 @@ pub struct BioAdapterCounts {
 // Mates longer than this are counted in the last length bin.
 const BIOTRIM_MAX_LEN: usize = 1000;
 
-fn biotrim_check(o: &BioTrimOpts) {
+fn trim_check(o: &TrimOpts) {
     if !(o.errorRate >= 0.0 && o.errorRate < 1.0) {
         panic!("trim: errorRate must lie in [0, 1)");
     }
@@ -66,7 +66,7 @@ fn biotrim_check(o: &BioTrimOpts) {
 // The length to keep after quality trimming the 3' end (cutadapt's rule):
 // the cut that maximizes the sum of (cutoff - q) over the removed tail,
 // scanning from the end until the sum goes negative.
-fn biotrim_quality_cut(quals: &[u8], cutoff: i64) -> usize {
+fn trim_quality_cut(quals: &[u8], cutoff: i64) -> usize {
     if cutoff <= 0 {
         return quals.len();
     }
@@ -87,7 +87,7 @@ fn biotrim_quality_cut(quals: &[u8], cutoff: i64) -> usize {
 
 // Errors allowed in `len` aligned adapter bases, at a rate given in parts
 // per million.
-fn biotrim_allowed(rate_ppm: u64, len: usize) -> usize {
+fn trim_allowed(rate_ppm: u64, len: usize) -> usize {
     (len as u64 * rate_ppm / 1_000_000) as usize
 }
 
@@ -95,7 +95,7 @@ fn biotrim_allowed(rate_ppm: u64, len: usize) -> usize {
 // the match mask of Myers' algorithm per byte (either case), used when
 // `bitpar` (adapters of 1 to 64 bases), with the adapter's last base at bit
 // 63 and `mask` covering its bits.
-struct BiotrimAdapter {
+struct TrimAdapter {
     seq: Vec<u8>,
     peq: [u64; 256],
     mask: u64,
@@ -104,8 +104,8 @@ struct BiotrimAdapter {
     min_overlap: usize,
 }
 
-impl BiotrimAdapter {
-    fn new(adapter: &str, o: &BioTrimOpts) -> BiotrimAdapter {
+impl TrimAdapter {
+    fn new(adapter: &str, o: &TrimOpts) -> TrimAdapter {
         let seq = adapter.to_ascii_uppercase().into_bytes();
         let m = seq.len();
         let bitpar = m >= 1 && m <= 64;
@@ -119,7 +119,7 @@ impl BiotrimAdapter {
                 peq[c.to_ascii_lowercase() as usize] |= bit;
             }
         }
-        BiotrimAdapter { seq, peq, mask, bitpar, rate_ppm: (o.errorRate * 1_000_000.0).round() as u64, min_overlap: o.minOverlap.max(1) as usize }
+        TrimAdapter { seq, peq, mask, bitpar, rate_ppm: (o.errorRate * 1_000_000.0).round() as u64, min_overlap: o.minOverlap.max(1) as usize }
     }
 }
 
@@ -127,7 +127,7 @@ impl BiotrimAdapter {
 // whole adapter ends within its budget, and the longest adapter prefix
 // within its budget at the read's end; each with its edit distance.
 #[derive(Clone, Copy, Default)]
-struct BiotrimScan {
+struct TrimScan {
     full: Option<(usize, usize)>,
     partial: Option<(usize, usize)>,
 }
@@ -135,26 +135,26 @@ struct BiotrimScan {
 // Myers' bit-vector state after some columns of a read: the vertical
 // deltas, the last row's distance, and the first full match seen.
 #[derive(Clone, Copy)]
-struct BiotrimState {
+struct TrimState {
     pv: u64,
     mv: u64,
     score: u64,
     full: Option<(usize, usize)>,
 }
 
-impl BiotrimState {
-    fn new(a: &BiotrimAdapter) -> BiotrimState {
-        BiotrimState { pv: a.mask, mv: 0, score: a.seq.len() as u64, full: None }
+impl TrimState {
+    fn new(a: &TrimAdapter) -> TrimState {
+        TrimState { pv: a.mask, mv: 0, score: a.seq.len() as u64, full: None }
     }
 }
 
 // Myers' bit-vector edit distance of the adapter against read columns
 // `from..`, with free leading read bases; then the partial match from the
 // last column's vertical deltas.
-fn biotrim_scan_from(a: &BiotrimAdapter, b: &[u8], from: usize, mut st: BiotrimState) -> BiotrimScan {
+fn trim_scan_from(a: &TrimAdapter, b: &[u8], from: usize, mut st: TrimState) -> TrimScan {
     let m = a.seq.len();
     let mask = a.mask;
-    let budget1 = biotrim_allowed(a.rate_ppm, m) as u64 + 1;
+    let budget1 = trim_allowed(a.rate_ppm, m) as u64 + 1;
     let (mut pv, mut mv, mut score) = (st.pv, st.mv, st.score);
     for (j, &c) in b.iter().enumerate().skip(from) {
         let eq = a.peq[c as usize];
@@ -176,21 +176,21 @@ fn biotrim_scan_from(a: &BiotrimAdapter, b: &[u8], from: usize, mut st: BiotrimS
     for i in 1..=m.min(b.len()) {
         let bit = 64 - m + i - 1;
         d += ((pv >> bit) & 1) as i64 - ((mv >> bit) & 1) as i64;
-        if i >= a.min_overlap && d <= biotrim_allowed(a.rate_ppm, i) as i64 {
+        if i >= a.min_overlap && d <= trim_allowed(a.rate_ppm, i) as i64 {
             partial = Some((i, d as usize));
         }
     }
-    BiotrimScan { full: st.full, partial }
+    TrimScan { full: st.full, partial }
 }
 
 // The scan of four reads at once, one per 64-bit lane, in lockstep over the
 // shortest read's columns; each read's remaining columns are scanned alone.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn biotrim_scan4_avx2(ads: [&BiotrimAdapter; 4], reads: [&[u8]; 4]) -> [BiotrimScan; 4] {
+fn trim_scan4_avx2(ads: [&TrimAdapter; 4], reads: [&[u8]; 4]) -> [TrimScan; 4] {
     use std::arch::x86_64::*;
     let n = reads.iter().map(|r| r.len()).min().unwrap_or(0);
-    let b1 = |l: usize| (biotrim_allowed(ads[l].rate_ppm, ads[l].seq.len()) + 1) as i64;
+    let b1 = |l: usize| (trim_allowed(ads[l].rate_ppm, ads[l].seq.len()) + 1) as i64;
     let len = |l: usize| ads[l].seq.len() as i64;
     let mask = _mm256_setr_epi64x(ads[0].mask as i64, ads[1].mask as i64, ads[2].mask as i64, ads[3].mask as i64);
     let budget1 = _mm256_setr_epi64x(b1(0), b1(1), b1(2), b1(3));
@@ -234,7 +234,7 @@ fn biotrim_scan4_avx2(ads: [&BiotrimAdapter; 4], reads: [&[u8]; 4]) -> [BiotrimS
         _mm256_storeu_si256(q.as_mut_ptr() as *mut __m256i, mv);
         _mm256_storeu_si256(sc.as_mut_ptr() as *mut __m256i, score);
     }
-    std::array::from_fn(|l| biotrim_scan_from(ads[l], reads[l], n, BiotrimState { pv: p[l], mv: q[l], score: sc[l], full: full[l] }))
+    std::array::from_fn(|l| trim_scan_from(ads[l], reads[l], n, TrimState { pv: p[l], mv: q[l], score: sc[l], full: full[l] }))
 }
 
 // The alignment of adapter[..rows] against read columns after `from`, with
@@ -242,7 +242,7 @@ fn biotrim_scan4_avx2(ads: [&BiotrimAdapter; 4], reads: [&[u8]; 4]) -> [BiotrimS
 // start) per row, and the start of the leftmost column whose last row costs
 // at most `budget`, if any. An alignment's start follows its path back
 // preferring a match or mismatch, then a deletion, then an insertion.
-fn biotrim_align(adapter: &[u8], rows: usize, b: &[u8], from: usize, budget: usize) -> (Vec<usize>, Vec<usize>, Option<usize>) {
+fn trim_align(adapter: &[u8], rows: usize, b: &[u8], from: usize, budget: usize) -> (Vec<usize>, Vec<usize>, Option<usize>) {
     let mut cost: Vec<usize> = (0..=rows).collect();
     let mut start: Vec<usize> = vec![from; rows + 1];
     let mut first: Option<usize> = None;
@@ -285,14 +285,14 @@ fn biotrim_align(adapter: &[u8], rows: usize, b: &[u8], from: usize, budget: usi
 // alignment over those columns alone, with free leading bases from there,
 // gives the same start: every cell on the chosen path keeps its cost, and no
 // cell left of it can tie with it. The scan finds j, i and k.
-fn biotrim_start_from_scan(a: &BiotrimAdapter, b: &[u8], hits: &BiotrimScan) -> usize {
+fn trim_start_from_scan(a: &TrimAdapter, b: &[u8], hits: &TrimScan) -> usize {
     let (n, m) = (b.len(), a.seq.len());
     let full = hits.full.map(|(j, k)| {
-        let (_, _, first) = biotrim_align(&a.seq, m, &b[..j], j.saturating_sub(m + k), biotrim_allowed(a.rate_ppm, m));
+        let (_, _, first) = trim_align(&a.seq, m, &b[..j], j.saturating_sub(m + k), trim_allowed(a.rate_ppm, m));
         first.expect("the scan's full match is in its band")
     });
     let partial = hits.partial.map(|(i, k)| {
-        let (cost, start, _) = biotrim_align(&a.seq, i, b, n.saturating_sub(i + k), 0);
+        let (cost, start, _) = trim_align(&a.seq, i, b, n.saturating_sub(i + k), 0);
         debug_assert_eq!(cost[i], k);
         start[i]
     });
@@ -300,26 +300,26 @@ fn biotrim_start_from_scan(a: &BiotrimAdapter, b: &[u8], hits: &BiotrimScan) -> 
 }
 
 // The same by the full alignment, for adapters the scan does not take.
-fn biotrim_start_by_alignment(a: &BiotrimAdapter, b: &[u8]) -> usize {
+fn trim_start_by_alignment(a: &TrimAdapter, b: &[u8]) -> usize {
     let (n, m) = (b.len(), a.seq.len());
     if n == 0 || m == 0 {
         return n;
     }
-    let (cost, start, full) = biotrim_align(&a.seq, m, b, 0, biotrim_allowed(a.rate_ppm, m));
-    let partial = (a.min_overlap..=m.min(n)).rev().find(|&i| cost[i] <= biotrim_allowed(a.rate_ppm, i)).map(|i| start[i]);
+    let (cost, start, full) = trim_align(&a.seq, m, b, 0, trim_allowed(a.rate_ppm, m));
+    let partial = (a.min_overlap..=m.min(n)).rev().find(|&i| cost[i] <= trim_allowed(a.rate_ppm, i)).map(|i| start[i]);
     full.into_iter().chain(partial).min().unwrap_or(n)
 }
 
 // Where the adapter starts in each read (each read already cut to the bases
 // considered). Reads of similar length are scanned together.
-fn biotrim_adapter_starts(mates: &[(&BiotrimAdapter, &[u8])]) -> Vec<usize> {
+fn trim_adapter_starts(mates: &[(&TrimAdapter, &[u8])]) -> Vec<usize> {
     let mut out = vec![0usize; mates.len()];
     let mut scan: Vec<usize> = Vec::with_capacity(mates.len());
     for (x, &(a, b)) in mates.iter().enumerate() {
         if a.bitpar && !b.is_empty() {
             scan.push(x);
         } else {
-            out[x] = biotrim_start_by_alignment(a, b);
+            out[x] = trim_start_by_alignment(a, b);
         }
     }
     let mut rest: &[usize] = &scan;
@@ -331,28 +331,28 @@ fn biotrim_adapter_starts(mates: &[(&BiotrimAdapter, &[u8])]) -> Vec<usize> {
             rest = groups.remainder();
             for g in groups {
                 // SAFETY: the CPU has AVX2.
-                let hits = unsafe { biotrim_scan4_avx2([mates[g[0]].0, mates[g[1]].0, mates[g[2]].0, mates[g[3]].0], [mates[g[0]].1, mates[g[1]].1, mates[g[2]].1, mates[g[3]].1]) };
+                let hits = unsafe { trim_scan4_avx2([mates[g[0]].0, mates[g[1]].0, mates[g[2]].0, mates[g[3]].0], [mates[g[0]].1, mates[g[1]].1, mates[g[2]].1, mates[g[3]].1]) };
                 for (k, &x) in g.iter().enumerate() {
-                    out[x] = biotrim_start_from_scan(mates[x].0, mates[x].1, &hits[k]);
+                    out[x] = trim_start_from_scan(mates[x].0, mates[x].1, &hits[k]);
                 }
             }
         }
     }
     for &x in rest {
         let (a, b) = mates[x];
-        out[x] = biotrim_start_from_scan(a, b, &biotrim_scan_from(a, b, 0, BiotrimState::new(a)));
+        out[x] = trim_start_from_scan(a, b, &trim_scan_from(a, b, 0, TrimState::new(a)));
     }
     out
 }
 
-fn biotrim_prefix(e: &BioFastqEntry, n: usize) -> BioFastqEntry {
+fn trim_prefix(e: &BioSeqRead, n: usize) -> BioSeqRead {
     BioSequence {
-        header: e.header.clone(),
+        ann: e.ann.clone(),
         bases: BioBaseQual { bases: e.bases.bases[..n].to_vec(), quals: e.bases.quals[..n].to_vec() },
     }
 }
 
-fn biotrim_count(v: &mut Vec<i64>, n: usize) {
+fn trim_count(v: &mut Vec<i64>, n: usize) {
     let i = n.min(BIOTRIM_MAX_LEN);
     if v.len() <= i {
         v.resize(i + 1, 0);
@@ -360,7 +360,7 @@ fn biotrim_count(v: &mut Vec<i64>, n: usize) {
     v[i] += 1;
 }
 
-fn biotrim_add_vec(a: &[i64], b: &[i64]) -> Vec<i64> {
+fn trim_add_vec(a: &[i64], b: &[i64]) -> Vec<i64> {
     let mut out = vec![0i64; a.len().max(b.len())];
     for (i, x) in a.iter().enumerate() {
         out[i] += x;
@@ -372,23 +372,23 @@ fn biotrim_add_vec(a: &[i64], b: &[i64]) -> Vec<i64> {
 }
 
 // Trim one chunk; with `keep` false only the statistics are made.
-fn biotrim_chunk(o: &BioTrimOpts, xs: &[(BioFastqEntry, BioFastqEntry)], keep: bool) -> (Vec<(BioFastqEntry, BioFastqEntry)>, Vec<u32>, BioTrimStats) {
-    let a1 = BiotrimAdapter::new(&o.adapter, o);
-    let a2 = BiotrimAdapter::new(&o.adapter2, o);
+fn trim_chunk(o: &TrimOpts, xs: &[(BioSeqRead, BioSeqRead)], keep: bool) -> (Vec<(BioSeqRead, BioSeqRead)>, Vec<u32>, TrimStats) {
+    let a1 = TrimAdapter::new(&o.adapter, o);
+    let a2 = TrimAdapter::new(&o.adapter2, o);
     let min = o.minLength.max(0) as usize;
     let mut out = Vec::with_capacity(if keep { xs.len() } else { 0 });
     let mut index = Vec::with_capacity(if keep { xs.len() } else { 0 });
-    let mut st = BioTrimStats::default();
-    let mut mates: Vec<(&BiotrimAdapter, &[u8])> = Vec::with_capacity(2 * xs.len());
+    let mut st = TrimStats::default();
+    let mut mates: Vec<(&TrimAdapter, &[u8])> = Vec::with_capacity(2 * xs.len());
     for (r1, r2) in xs {
         for (a, r) in [(&a1, r1), (&a2, r2)] {
             if r.bases.quals.len() != r.bases.bases.len() {
-                panic!("trim: '{}': quality length differs from sequence length", r1.header);
+                panic!("trim: '{}': quality length differs from sequence length", r1.ann);
             }
-            mates.push((a, &r.bases.bases[..biotrim_quality_cut(&r.bases.quals, o.quality)]));
+            mates.push((a, &r.bases.bases[..trim_quality_cut(&r.bases.quals, o.quality)]));
         }
     }
-    let starts = biotrim_adapter_starts(&mates);
+    let starts = trim_adapter_starts(&mates);
     for (i, (r1, r2)) in xs.iter().enumerate() {
         let (l1, l2) = (r1.bases.bases.len(), r2.bases.bases.len());
         let (q1, k1) = (mates[2 * i].1.len(), starts[2 * i]);
@@ -402,20 +402,20 @@ fn biotrim_chunk(o: &BioTrimOpts, xs: &[(BioFastqEntry, BioFastqEntry)], keep: b
         st.adapterBases.1 += (q2 - k2) as i64;
         if k1 < q1 {
             st.adapterReads.0 += 1;
-            biotrim_count(&mut st.adapterLengths.0, q1 - k1);
+            trim_count(&mut st.adapterLengths.0, q1 - k1);
         }
         if k2 < q2 {
             st.adapterReads.1 += 1;
-            biotrim_count(&mut st.adapterLengths.1, q2 - k2);
+            trim_count(&mut st.adapterLengths.1, q2 - k2);
         }
         if k1 >= min && k2 >= min {
             st.kept += 1;
             st.basesOut.0 += k1 as i64;
             st.basesOut.1 += k2 as i64;
-            biotrim_count(&mut st.lengths, k1);
-            biotrim_count(&mut st.lengths, k2);
+            trim_count(&mut st.lengths, k1);
+            trim_count(&mut st.lengths, k2);
             if keep {
-                out.push((biotrim_prefix(r1, k1), biotrim_prefix(r2, k2)));
+                out.push((trim_prefix(r1, k1), trim_prefix(r2, k2)));
                 index.push(i as u32);
             }
         }
@@ -425,20 +425,20 @@ fn biotrim_chunk(o: &BioTrimOpts, xs: &[(BioFastqEntry, BioFastqEntry)], keep: b
 
 // Trim one chunk of single-end reads; the statistics count them as first
 // mates of pairs with an empty second mate.
-fn biotrim_chunk_single(o: &BioTrimOpts, xs: &[BioFastqEntry]) -> (Vec<BioFastqEntry>, Vec<u32>, BioTrimStats) {
-    let a1 = BiotrimAdapter::new(&o.adapter, o);
+fn trim_chunk_single(o: &TrimOpts, xs: &[BioSeqRead]) -> (Vec<BioSeqRead>, Vec<u32>, TrimStats) {
+    let a1 = TrimAdapter::new(&o.adapter, o);
     let min = o.minLength.max(0) as usize;
     let mut out = Vec::with_capacity(xs.len());
     let mut index = Vec::with_capacity(xs.len());
-    let mut st = BioTrimStats::default();
-    let mut mates: Vec<(&BiotrimAdapter, &[u8])> = Vec::with_capacity(xs.len());
+    let mut st = TrimStats::default();
+    let mut mates: Vec<(&TrimAdapter, &[u8])> = Vec::with_capacity(xs.len());
     for r in xs {
         if r.bases.quals.len() != r.bases.bases.len() {
-            panic!("trim: '{}': quality length differs from sequence length", r.header);
+            panic!("trim: '{}': quality length differs from sequence length", r.ann);
         }
-        mates.push((&a1, &r.bases.bases[..biotrim_quality_cut(&r.bases.quals, o.quality)]));
+        mates.push((&a1, &r.bases.bases[..trim_quality_cut(&r.bases.quals, o.quality)]));
     }
-    let starts = biotrim_adapter_starts(&mates);
+    let starts = trim_adapter_starts(&mates);
     for (i, r) in xs.iter().enumerate() {
         let l = r.bases.bases.len();
         let (q, k) = (mates[i].1.len(), starts[i]);
@@ -448,28 +448,28 @@ fn biotrim_chunk_single(o: &BioTrimOpts, xs: &[BioFastqEntry]) -> (Vec<BioFastqE
         st.adapterBases.0 += (q - k) as i64;
         if k < q {
             st.adapterReads.0 += 1;
-            biotrim_count(&mut st.adapterLengths.0, q - k);
+            trim_count(&mut st.adapterLengths.0, q - k);
         }
         if k >= min {
             st.kept += 1;
             st.basesOut.0 += k as i64;
-            biotrim_count(&mut st.lengths, k);
-            out.push(biotrim_prefix(r, k));
+            trim_count(&mut st.lengths, k);
+            out.push(trim_prefix(r, k));
             index.push(i as u32);
         }
     }
     (out, index, st)
 }
 
-pub fn biotrim_trim_reads(o: &BioTrimOpts, xs: &Vec<BioFastqEntry>) -> BioTrimmedReads {
-    biotrim_check(o);
-    let (reads, index, stats) = biotrim_chunk_single(o, xs);
-    BioTrimmedReads { reads, index, stats }
+pub fn trim_trim_reads(o: &TrimOpts, xs: &Vec<BioSeqRead>) -> TrimTrimmedReads {
+    trim_check(o);
+    let (reads, index, stats) = trim_chunk_single(o, xs);
+    TrimTrimmedReads { reads, index, stats }
 }
 
-pub fn biotrim_merge_stats(a: &BioTrimStats, b: &BioTrimStats) -> BioTrimStats {
+pub fn trim_merge_stats(a: &TrimStats, b: &TrimStats) -> TrimStats {
     let add = |x: (i64, i64), y: (i64, i64)| (x.0 + y.0, x.1 + y.1);
-    BioTrimStats {
+    TrimStats {
         pairs: a.pairs + b.pairs,
         kept: a.kept + b.kept,
         basesIn: add(a.basesIn, b.basesIn),
@@ -478,55 +478,55 @@ pub fn biotrim_merge_stats(a: &BioTrimStats, b: &BioTrimStats) -> BioTrimStats {
         basesOut: add(a.basesOut, b.basesOut),
         adapterReads: add(a.adapterReads, b.adapterReads),
         adapterLengths: (
-            biotrim_add_vec(&a.adapterLengths.0, &b.adapterLengths.0),
-            biotrim_add_vec(&a.adapterLengths.1, &b.adapterLengths.1),
+            trim_add_vec(&a.adapterLengths.0, &b.adapterLengths.0),
+            trim_add_vec(&a.adapterLengths.1, &b.adapterLengths.1),
         ),
-        lengths: biotrim_add_vec(&a.lengths, &b.lengths),
+        lengths: trim_add_vec(&a.lengths, &b.lengths),
     }
 }
 
-pub fn biotrim_trim_pairs(o: &BioTrimOpts, xs: &Vec<(BioFastqEntry, BioFastqEntry)>) -> BioTrimmed {
-    biotrim_check(o);
-    let (pairs, index, stats) = biotrim_chunk(o, xs, true);
-    BioTrimmed { pairs, index, stats }
+pub fn trim_trim_pairs(o: &TrimOpts, xs: &Vec<(BioSeqRead, BioSeqRead)>) -> TrimTrimmed {
+    trim_check(o);
+    let (pairs, index, stats) = trim_chunk(o, xs, true);
+    TrimTrimmed { pairs, index, stats }
 }
 
-pub fn biotrim_trim_stats(o: &BioTrimOpts, xs: &Vec<(BioFastqEntry, BioFastqEntry)>) -> BioTrimStats {
-    biotrim_check(o);
-    biotrim_chunk(o, xs, false).2
+pub fn trim_trim_stats(o: &TrimOpts, xs: &Vec<(BioSeqRead, BioSeqRead)>) -> TrimStats {
+    trim_check(o);
+    trim_chunk(o, xs, false).2
 }
 
-pub fn biotrim_trim_pair(o: &BioTrimOpts, x: &(BioFastqEntry, BioFastqEntry)) -> Vec<(BioFastqEntry, BioFastqEntry)> {
-    biotrim_check(o);
-    biotrim_chunk(o, std::slice::from_ref(x), true).0
+pub fn trim_trim_pair(o: &TrimOpts, x: &(BioSeqRead, BioSeqRead)) -> Vec<(BioSeqRead, BioSeqRead)> {
+    trim_check(o);
+    trim_chunk(o, std::slice::from_ref(x), true).0
 }
 
-fn biotrim_contains(hay: &[u8], needle: &[u8]) -> bool {
+fn trim_contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-fn biotrim_count_adapters<'a, I: Iterator<Item = &'a BioFastqEntry>>(xs: I) -> BioAdapterCounts {
-    let mut c = BioAdapterCounts::default();
+fn trim_count_adapters<'a, I: Iterator<Item = &'a BioSeqRead>>(xs: I) -> TrimAdapterCounts {
+    let mut c = TrimAdapterCounts::default();
     for r in xs {
         let b = &r.bases.bases;
         c.reads += 1;
-        c.illumina += biotrim_contains(b, b"AGATCGGAAGAGC") as i64;
-        c.nextera += biotrim_contains(b, b"CTGTCTCTTATA") as i64;
-        c.smallRna += biotrim_contains(b, b"TGGAATTCTCGG") as i64;
+        c.illumina += trim_contains(b, b"AGATCGGAAGAGC") as i64;
+        c.nextera += trim_contains(b, b"CTGTCTCTTATA") as i64;
+        c.smallRna += trim_contains(b, b"TGGAATTCTCGG") as i64;
     }
     c
 }
 
-pub fn biotrim_adapter_counts(xs: &Vec<(BioFastqEntry, BioFastqEntry)>) -> BioAdapterCounts {
-    biotrim_count_adapters(xs.iter().map(|x| &x.0))
+pub fn trim_adapter_counts(xs: &Vec<(BioSeqRead, BioSeqRead)>) -> TrimAdapterCounts {
+    trim_count_adapters(xs.iter().map(|x| &x.0))
 }
 
-pub fn biotrim_adapter_counts_reads(xs: &Vec<BioFastqEntry>) -> BioAdapterCounts {
-    biotrim_count_adapters(xs.iter())
+pub fn trim_adapter_counts_reads(xs: &Vec<BioSeqRead>) -> TrimAdapterCounts {
+    trim_count_adapters(xs.iter())
 }
 
-pub fn biotrim_merge_adapter_counts(a: &BioAdapterCounts, b: &BioAdapterCounts) -> BioAdapterCounts {
-    BioAdapterCounts {
+pub fn trim_merge_adapter_counts(a: &TrimAdapterCounts, b: &TrimAdapterCounts) -> TrimAdapterCounts {
+    TrimAdapterCounts {
         illumina: a.illumina + b.illumina,
         nextera: a.nextera + b.nextera,
         smallRna: a.smallRna + b.smallRna,
@@ -537,7 +537,7 @@ pub fn biotrim_merge_adapter_counts(a: &BioAdapterCounts, b: &BioAdapterCounts) 
 // Trim Galore 2.3.0's choice: the most counted, ties to the earlier of
 // Illumina, Nextera, small RNA. The small RNA preset has its own second-mate
 // adapter.
-pub fn biotrim_with_detected_adapter(c: &BioAdapterCounts, o: &BioTrimOpts) -> BioTrimOpts {
+pub fn trim_with_detected_adapter(c: &TrimAdapterCounts, o: &TrimOpts) -> TrimOpts {
     let (a, a2) = if c.nextera > c.illumina && c.nextera >= c.smallRna {
         ("CTGTCTCTTATA", "CTGTCTCTTATA")
     } else if c.smallRna > c.illumina && c.smallRna > c.nextera {
@@ -545,13 +545,13 @@ pub fn biotrim_with_detected_adapter(c: &BioAdapterCounts, o: &BioTrimOpts) -> B
     } else {
         ("AGATCGGAAGAGC", "AGATCGGAAGAGC")
     };
-    BioTrimOpts { adapter: a.to_string(), adapter2: a2.to_string(), ..o.clone() }
+    TrimOpts { adapter: a.to_string(), adapter2: a2.to_string(), ..o.clone() }
 }
 
 // Trim Galore 2.x JSON report
 // ---------------------------
 
-fn biotrim_json_str(s: &str) -> String {
+fn trim_json_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -567,7 +567,7 @@ fn biotrim_json_str(s: &str) -> String {
     out
 }
 
-fn biotrim_adapter_name(seq: &str) -> &'static str {
+fn trim_adapter_name(seq: &str) -> &'static str {
     match seq.to_ascii_uppercase().as_str() {
         "AGATCGGAAGAGC" => "Illumina",
         "CTGTCTCTTATA" => "Nextera",
@@ -576,20 +576,20 @@ fn biotrim_adapter_name(seq: &str) -> &'static str {
     }
 }
 
-pub fn biotrim_trim_galore_json(name1: &String, name2: &String, mate: i64, o: &BioTrimOpts, st: &BioTrimStats) -> String {
+pub fn trim_trim_galore_json(name1: &String, name2: &String, mate: i64, o: &TrimOpts, st: &TrimStats) -> String {
     if mate != 1 && mate != 2 {
         panic!("trimGaloreJson: mate must be 1 or 2, not {}", mate);
     }
-    biotrim_json_report(&[name1, name2], mate, o, st)
+    trim_json_report(&[name1, name2], mate, o, st)
 }
 
-pub fn biotrim_trim_galore_json_single(name: &String, o: &BioTrimOpts, st: &BioTrimStats) -> String {
-    biotrim_json_report(&[name], 1, o, st)
+pub fn trim_trim_galore_json_single(name: &String, o: &TrimOpts, st: &TrimStats) -> String {
+    trim_json_report(&[name], 1, o, st)
 }
 
 // The report for one mate of pairs read from two files, or for single-end
 // reads read from one.
-fn biotrim_json_report(names: &[&String], mate: i64, o: &BioTrimOpts, st: &BioTrimStats) -> String {
+fn trim_json_report(names: &[&String], mate: i64, o: &TrimOpts, st: &TrimStats) -> String {
     use std::fmt::Write;
     let paired = names.len() == 2;
     let pick = |x: (i64, i64)| if mate == 1 { x.0 } else { x.1 };
@@ -599,15 +599,15 @@ fn biotrim_json_report(names: &[&String], mate: i64, o: &BioTrimOpts, st: &BioTr
     let mut s = String::new();
     let _ = write!(
         s,
-        "{{\n  \"tool\": \"Trim Galore\",\n  \"schema_version\": 1,\n  \"trim_galore_version\": \"biotrim\",\n  \"input_filenames\": [{}],\n  \"mode\": \"{}\",\n  \"read_number\": {},\n  \"command_line\": \"\",\n",
-        names.iter().map(|n| biotrim_json_str(n)).collect::<Vec<_>>().join(", "),
+        "{{\n  \"tool\": \"Trim Galore\",\n  \"schema_version\": 1,\n  \"trim_galore_version\": \"trim\",\n  \"input_filenames\": [{}],\n  \"mode\": \"{}\",\n  \"read_number\": {},\n  \"command_line\": \"\",\n",
+        names.iter().map(|n| trim_json_str(n)).collect::<Vec<_>>().join(", "),
         if paired { "paired-end" } else { "single-end" },
         mate
     );
     let _ = write!(
         s,
         "  \"parameters\": {{\n    \"quality_cutoff\": {},\n    \"adapters\": [{{\"name\": \"{}\", \"sequence\": {}}}],\n    \"adapters_r2\": [],\n    \"times\": 1,\n    \"error_rate\": {},\n    \"stringency\": {},\n    \"length_cutoff\": {},\n    \"max_length\": null,\n    \"phred_encoding\": 33,\n    \"trim_n\": false,\n    \"nextseq\": false,\n    \"rrbs\": false,\n    \"non_directional\": false,\n    \"poly_a\": false,\n    \"poly_g\": false,\n    \"clip_r1\": null,\n    \"clip_r2\": null,\n    \"three_prime_clip_r1\": null,\n    \"three_prime_clip_r2\": null,\n    \"max_n\": null,\n    \"discard_untrimmed\": false,\n    \"consider_already_trimmed\": null\n  }},\n",
-        o.quality, biotrim_adapter_name(&adapter), biotrim_json_str(&adapter), o.errorRate, o.minOverlap, o.minLength
+        o.quality, trim_adapter_name(&adapter), trim_json_str(&adapter), o.errorRate, o.minOverlap, o.minLength
     );
     let _ = write!(
         s,
@@ -622,7 +622,7 @@ fn biotrim_json_report(names: &[&String], mate: i64, o: &BioTrimOpts, st: &BioTr
     let _ = write!(
         s,
         "  \"adapter_trimming\": [\n    {{\n      \"name\": \"{}\",\n      \"sequence\": {},\n      \"type\": \"regular 3'\",\n      \"length\": {},\n      \"times_trimmed\": {},\n      \"length_distribution\": {{{}}}\n    }}\n  ],\n",
-        biotrim_adapter_name(&adapter), biotrim_json_str(&adapter), adapter.len(), pick(st.adapterReads), dist.join(", ")
+        trim_adapter_name(&adapter), trim_json_str(&adapter), adapter.len(), pick(st.adapterReads), dist.join(", ")
     );
     s.push_str("  \"poly_a_trimming\": {\"reads_trimmed\": 0, \"bases_removed\": 0},\n  \"poly_g_trimming\": {\"reads_trimmed\": 0, \"bases_removed\": 0},\n  \"rrbs\": {\"trimmed_3prime\": 0, \"trimmed_5prime\": 0, \"r2_clipped_5prime\": 0},\n");
     if paired {

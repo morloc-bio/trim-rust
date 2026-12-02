@@ -1,4 +1,7 @@
-test
+/test
 *-build/
 test.out
 __pycache__
+*.out
+*.log
+/test-tmp/
